@@ -1,0 +1,27 @@
+{
+  "enabled": true,
+  "headsetMatching": {
+    "mode": "anyBluetoothHeadset",
+    "allowedDevices": []
+  },
+  "targetInput": {
+    "mode": "builtIn",
+    "deviceUID": null
+  },
+  "behavior": {
+    "onNewConnection": "forceBuiltInInput",
+    "onStartup": "correctOnlyIfHeadsetMicrophoneIsDefault",
+    "onDisconnect": "doNothing",
+    "onManualInputChange": "respect"
+  },
+  "notifications": {
+    "enabled": true,
+    "onSuccessfulSwitch": true,
+    "onFailure": true
+  },
+  "logging": {
+    "level": "error",
+    "maxFileSizeMB": 1,
+    "maxFiles": 3
+  }
+}

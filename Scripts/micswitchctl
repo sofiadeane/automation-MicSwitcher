@@ -1,0 +1,132 @@
+#!/bin/bash
+# micswitchctl: a small front end for MicSwitch. Runs a command and exits.
+# It never stays in the background.
+set -euo pipefail
+
+APP="${MICSWITCH_APP:-$HOME/Applications/MicSwitch.app}"
+BIN="$APP/Contents/MacOS/MicSwitch"
+BUNDLE_ID="local.micswitch.MicSwitch"
+SUPPORT="$HOME/Library/Application Support/MicSwitch"
+LOCK="$SUPPORT/agent.lock"
+LOG_DIR="$HOME/Library/Logs/MicSwitch"
+
+die() { printf 'micswitchctl: %s\n' "$*" >&2; exit 1; }
+
+[[ -x "$BIN" ]] || die "MicSwitch isn't installed at $APP. Run Scripts/install.sh from the project folder."
+
+agent_pid() {
+    [[ -f "$LOCK" ]] || return 1
+    local pid
+    pid="$(tr -dc '0-9' < "$LOCK")"
+    [[ -n "$pid" ]] || return 1
+    # Make sure that PID really is our agent and not something that reused the number.
+    [[ "$(ps -p "$pid" -o comm= 2>/dev/null)" == "$BIN" ]] || return 1
+    echo "$pid"
+}
+
+start_agent() {
+    if pid="$(agent_pid)"; then echo "Already running (pid $pid)."; return 0; fi
+    open -g "$APP"
+    for _ in $(seq 1 20); do
+        if pid="$(agent_pid)"; then echo "Started (pid $pid)."; return 0; fi
+        sleep 0.25
+    done
+    die "The agent didn't start. Check $LOG_DIR/micswitch.log and run 'micswitchctl diagnose'."
+}
+
+stop_agent() {
+    local pid
+    if ! pid="$(agent_pid)"; then echo "Not running."; return 0; fi
+    kill -TERM "$pid"  # the agent removes its CoreAudio listener and exits cleanly
+    for _ in $(seq 1 20); do
+        kill -0 "$pid" 2>/dev/null || { echo "Stopped."; return 0; }
+        sleep 0.25
+    done
+    die "pid $pid didn't exit after SIGTERM. Leaving it alone; check Activity Monitor."
+}
+
+edit_config() {
+    local file="$SUPPORT/config.json"
+    "$BIN" config path >/dev/null
+    "$BIN" config validate >/dev/null 2>&1 || true # creates the default file if missing
+    if [[ -n "${VISUAL:-${EDITOR:-}}" ]]; then
+        ${VISUAL:-$EDITOR} "$file"
+    else
+        echo "Opening $file in your default text editor. Changes apply as soon as you save."
+        open -t "$file"
+        return 0
+    fi
+    "$BIN" config validate
+}
+
+usage() {
+    cat <<EOF
+micswitchctl: control MicSwitch
+
+Everyday
+  status                 Is it running? Start-at-login? Notifications? Current devices.
+  devices [--json]       List audio devices with their UIDs and Bluetooth headset IDs.
+  diagnose               Read-only health check (exit code 0 = all good).
+  simulate [--headset N] Dry-run a headset connection. Changes nothing on your Mac.
+
+Settings (saved to config.json, picked up live, no restart)
+  edit-config            Open config.json in \$EDITOR (or TextEdit).
+  enable | disable       Turn the automation on or off.
+  mode any|allowlist     React to any Bluetooth headset, or only listed ones.
+  allow <ID or name>     Add a headset to the allowlist (see 'devices' for IDs).
+  allow-name <name>      Add a headset by name only.
+  disallow <ID or name>  Remove an allowlist entry.
+  target builtin|<UID>   Which microphone to switch to.
+  notifications on|off   All notifications.
+  notify-success on|off  The "input switched" notification.
+  notify-failure on|off  Error notifications.
+  log-level error|info|debug   'debug' is the temporary diagnostic mode.
+  config show|path|validate|reset
+
+Notifications
+  test-notification      Send a test alert.
+  request-notifications  Ask for permission (only if never asked before).
+
+Agent
+  start | stop | restart
+  login register|unregister|status|open-settings
+  logs                   Show the error log.
+  version
+EOF
+}
+
+command="${1:-help}"
+shift || true
+
+case "$command" in
+    status|devices|diagnose|simulate|version)
+        "$BIN" "$command" "$@" ;;
+    config)
+        "$BIN" config "$@" ;;
+    edit-config)
+        edit_config ;;
+    enable|disable)
+        "$BIN" config "$command" ;;
+    mode|allow|allow-name|disallow|target|notifications|notify-success|notify-failure|log-level)
+        [[ $# -ge 1 ]] || die "'$command' needs a value. See 'micswitchctl help'."
+        "$BIN" config "$command" "$@" ;;
+    # Running the binary from inside the bundle gives it the app's identity, so
+    # login-item and notification calls are attributed to MicSwitch.app.
+    test-notification)
+        "$BIN" notifications test ;;
+    request-notifications)
+        "$BIN" notifications request ;;
+    login)
+        "$BIN" login "${1:-status}" ;;
+    start)   start_agent ;;
+    stop)    stop_agent ;;
+    restart) stop_agent; start_agent ;;
+    logs)
+        if compgen -G "$LOG_DIR/micswitch.log*" >/dev/null; then
+            cat "$LOG_DIR"/micswitch.log*
+        else
+            echo "No log entries. (Only errors are logged unless log-level is info or debug.)"
+        fi ;;
+    help|--help|-h) usage ;;
+    *) usage; exit 64 ;;
+esac
